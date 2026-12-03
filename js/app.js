@@ -1,11 +1,12 @@
-// app.js – Zustand (localStorage) laden/speichern und die Seite zeichnen.
+// app.js – Zustand (localStorage) laden/speichern und die Oberfläche zeichnen.
 // Alle Nutzertexte werden per textContent/value gesetzt, nie als HTML (Schutz vor XSS).
 (() => {
   const KEY = "hm-plan-v1";
   const $ = (sel) => document.querySelector(sel);
 
   // ---------- Zustand ----------
-  // t / wt / ct sind Zeitstempel für den Sync (wer zuletzt geändert hat, gewinnt – pro Eintrag)
+  // t / wt / ct sind Zeitstempel für den Sync (wer zuletzt geändert hat, gewinnt – pro Eintrag).
+  // d (optional) = Tag, an dem eine Einheit abgehakt wurde (für die Punkte in der Wochenleiste).
   const defaults = () => ({ start: Plan.DEFAULT_START, base: Plan.DEFAULT_BASE, ct: 0, l: {}, wn: {}, wt: {}, upd: 0 });
 
   function load() {
@@ -82,21 +83,16 @@
     }
   }
 
+  const typing = () => { const a = document.activeElement; return a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"); };
+
   // Neu zeichnen, aber nicht während jemand tippt (sonst springt der Cursor)
   function softRender() {
-    const a = document.activeElement;
-    if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) { renderPending = true; return; }
+    if (typing()) { renderPending = true; return; }
     render();
   }
   document.addEventListener("focusout", () => {
-    if (renderPending) setTimeout(() => {
-      const a = document.activeElement;
-      if (!(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"))) { renderPending = false; render(); }
-    }, 0);
+    if (renderPending) setTimeout(() => { if (!typing()) { renderPending = false; render(); } }, 0);
   });
-
-  // Klick-Aktionen: speichern und alles neu zeichnen
-  function update(id, patch) { patchLog(id, patch); render(); }
 
   // ---------- Hilfen ----------
   function el(tag, props = {}, ...kids) {
@@ -122,32 +118,80 @@
     return n;
   }
 
-  function todayIso() {
-    const d = new Date();
-    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  // Strich-Icon aus einem oder mehreren Pfaden
+  function icon(paths, cls = "ico") {
+    const s = svg("svg", { viewBox: "0 0 24 24", class: cls, "aria-hidden": "true", fill: "none", stroke: "currentColor",
+      "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" });
+    for (const d of [].concat(paths)) s.append(svg("path", { d }));
+    return s;
   }
+  const ICON = {
+    check: "M5 12.5l4.5 4.5L19 7.5",
+    chevron: "M9 6l6 6-6 6",
+    left: "M15 6l-6 6 6 6",
+    right: "M9 6l6 6-6 6",
+    close: ["M6 6l12 12", "M18 6L6 18"],
+    today: ["M4 6h16v14H4z", "M4 10h16", "M8 3v4", "M16 3v4", "M12 14.5h.01"],
+    plan: ["M9 6h11", "M9 12h11", "M9 18h11", "M4.5 6h.01", "M4.5 12h.01", "M4.5 18h.01"],
+    progress: ["M5 20v-8", "M12 20V5", "M19 20v-5"],
+    info: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 11v6", "M12 7.5h.01"],
+  };
+
+  const isoOf = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const todayIso = () => isoOf(new Date());
+  const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
   const fmtKm = (n) => String(Math.round(n * 10) / 10).replace(".", ",");
   const num = (v) => { const n = parseFloat(String(v).replace(",", ".")); return n > 0 ? n : null; };
+  const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
-  // Welche Wochen/Eintrage-Felder offen sind (nur im Speicher, nicht gespeichert)
+  // Tag, an dem eine Einheit erledigt wurde (alte Einträge ohne d: Tag der letzten Änderung)
+  function doneDate(L) {
+    if (!L.done) return null;
+    if (L.d) return L.d;
+    return L.t ? isoOf(new Date(L.t)) : null;
+  }
+
+  function whenText(s, w) {
+    if (s.day === "Sonntag") return `Sonntag, ${Plan.fmtDate(w.sun)}`;
+    if (s.day === "bis Mittwoch") return `bis Mittwoch, ${Plan.fmtDate(Plan.addDays(w.mon, 2))}`;
+    return `Tag frei wählbar, ${Plan.fmtDate(w.mon)}–${Plan.fmtDate(w.sun)}`;
+  }
+
+  // ---------- Ansicht-Zustand (nur im Speicher) ----------
+  const TABS = [
+    { id: "today", label: "Heute" },
+    { id: "plan", label: "Plan" },
+    { id: "progress", label: "Fortschritt" },
+    { id: "info", label: "Infos" },
+  ];
+  let tab = TABS.some((t) => t.id === sessionStorage.getItem("hm-tab")) ? sessionStorage.getItem("hm-tab") : "today";
+  let selWeek = null;     // in der Wochenleiste gewählte Woche
+  let sheetId = null;     // Einheit, die im Eintrage-Panel offen ist
   const openWeeks = new Set();
-  const openEntries = new Set();
   let firstRender = true;
 
   // ---------- Berechnete Werte ----------
   function compute() {
     const plan = Plan.buildPlan(state.start, state.base);
     const cw = Plan.currentWeek(state.start, todayIso());
-    let reqTotal = 0, reqDone = 0, kmPlan = 0, kmRun = 0;
+    let reqTotal = 0, reqDone = 0, kmPlan = 0, kmRun = 0, paceKm = 0, paceMin = 0, longest = 0, skipped = 0, fullWeeks = 0;
     const weeks = plan.map((w) => {
       let run = 0, wReq = 0, wDone = 0;
       for (const s of w.sessions) {
         const L = log(s.id);
         if (!s.optional) { wReq++; if (L.done) wDone++; }
-        if (s.kind === "run" && L.done) run += L.km > 0 ? L.km : s.km;
+        if (L.skip) skipped++;
+        if (s.kind === "run" && L.done) {
+          const km = L.km > 0 ? L.km : s.km;
+          run += km;
+          longest = Math.max(longest, km);
+          if (L.min > 0) { paceKm += km; paceMin += L.min; }
+        }
       }
       reqTotal += wReq; reqDone += wDone; kmPlan += w.plannedKm; kmRun += run;
+      if (wReq && wDone === wReq) fullWeeks++;
       return { ...w, runKm: run, req: wReq, reqDone: wDone };
     });
     let next = null;
@@ -157,10 +201,209 @@
         if (s) { next = { week: w, s }; break; }
       }
     }
-    return { weeks, cw, reqTotal, reqDone, kmPlan, kmRun, next };
+    const avgPace = Plan.avgPace(paceKm, paceMin);
+    return { weeks, cw, reqTotal, reqDone, kmPlan, kmRun, next, avgPace, longest, skipped, fullWeeks };
   }
 
-  // ---------- Übersicht ----------
+  const weekOf = (id) => parseInt(id.slice(1), 10);
+  function weekComplete(w) {
+    const wk = Plan.buildPlan(state.start, state.base)[w - 1];
+    return wk.sessions.every((s) => s.optional || log(s.id).done);
+  }
+  function findSession(id) {
+    const w = Plan.buildPlan(state.start, state.base)[weekOf(id) - 1];
+    return { w, s: w.sessions.find((s) => s.id === id) };
+  }
+
+  // Klick-Aktionen: speichern, neu zeichnen, ggf. feiern
+  function update(id, patch) {
+    const w = weekOf(id);
+    const before = weekComplete(w);
+    if (patch.done === true) patch.d = todayIso();
+    else if (patch.done === false) patch.d = null;
+    patchLog(id, patch);
+    render();
+    if (!before && weekComplete(w)) celebrate(w);
+  }
+
+  // ---------- Bausteine ----------
+  function sessionRow(s) {
+    const L = log(s.id);
+    const isRun = s.kind === "run";
+    const pace = isRun && L.done ? Plan.avgPace(L.km || s.km, L.min) : null;
+    const bits = [s.day === "flexibel" ? "Tag frei" : s.day];
+    if (L.done) {
+      if (isRun) bits.push(`${fmtKm(L.km || s.km)} km`);
+      if (pace) bits.push(`Ø ${Plan.fmtPace(pace)}`);
+      if (L.feel) bits.push(`Gefühl ${L.feel}/5`);
+    } else if (L.skip) bits.push("übersprungen");
+    else if (isRun) bits.push(`${fmtKm(s.km)} km geplant`);
+
+    return el("div", { class: `srow${L.done ? " done" : ""}${L.skip ? " skip" : ""}`, id: "s-" + s.id },
+      el("button", { class: "check", type: "button", "aria-pressed": String(!!L.done), "data-key": `${s.id}-check`,
+        "aria-label": `${s.title}: ${L.done ? "als offen markieren" : "als erledigt markieren"}`,
+        onclick: () => update(s.id, { done: !L.done, skip: false }) }, icon(ICON.check)),
+      el("button", { class: "srow-main", type: "button", "data-key": `${s.id}-open`, onclick: () => openSheet(s.id) },
+        el("span", { class: "srow-text" },
+          el("span", { class: "kind " + s.kind, text: isRun ? "Lauf" : "Kraft" }, s.optional ? " · optional" : null),
+          el("strong", { class: "srow-title", text: s.title.replace(/^(Lauf 1|Langer Lauf|Halbmarathon) · /, (m, a) => a === "Lauf 1" ? "" : a + " · ") }),
+          el("span", { class: "srow-meta", text: bits.join(" · ") })),
+        icon(ICON.chevron, "ico chev")));
+  }
+
+  function weekNote(w) {
+    return el("label", { class: "field" }, el("span", { text: "Notiz zur Woche" }),
+      el("textarea", { rows: 2, value: state.wn[w] ?? "", "data-key": `wn-${w}`, placeholder: "Wie lief die Woche?",
+        oninput: (e) => {
+          const v = e.target.value;
+          if (v) state.wn[w] = v; else delete state.wn[w];
+          state.wt[w] = Date.now();
+          save();
+        } }));
+  }
+
+  function chips(w, cw) {
+    const c = [];
+    if (w.week === cw) c.push(el("span", { class: "chip now", text: "Diese Woche" }));
+    if (w.tag) c.push(el("span", { class: "chip", text: w.tag }));
+    return c.length ? el("span", { class: "chips" }, c) : null;
+  }
+
+  function progressDots(w) {
+    const req = w.sessions.filter((s) => !s.optional);
+    return el("span", { class: "pdots", "aria-hidden": "true" },
+      req.map((s) => el("i", { class: log(s.id).done ? "on" : log(s.id).skip ? "skip" : "" })));
+  }
+
+  // ---------- Heute ----------
+  function renderToday(d) {
+    const race = d.weeks[15].sun;
+    const today = todayIso();
+    const toRace = daysBetween(today, race);
+
+    let heroNum, heroText, heroSub;
+    if (d.cw === 0) {
+      const toStart = daysBetween(today, state.start);
+      heroNum = String(toStart); heroText = toStart === 1 ? "Tag bis zum Start" : "Tage bis zum Start";
+      heroSub = `Los geht’s am Montag, ${Plan.fmtDate(state.start)} · Rennen am ${Plan.fmtDate(race)}${race.slice(0, 4)}`;
+    } else if (toRace > 0) {
+      heroNum = String(toRace); heroText = toRace === 1 ? "Tag bis zum Halbmarathon" : "Tage bis zum Halbmarathon";
+      heroSub = `Woche ${Math.min(d.cw, 16)} von 16 · Rennen am Sonntag, ${Plan.fmtDate(race)}${race.slice(0, 4)}`;
+    } else if (toRace === 0) {
+      heroNum = "0"; heroText = "Heute ist Renntag"; heroSub = "Erste 3 km ruhig. Ziel: gesund ankommen.";
+    } else {
+      heroNum = String(d.fullWeeks); heroText = "von 16 Wochen komplett"; heroSub = `Halbmarathon war am ${Plan.fmtDate(race)}${race.slice(0, 4)}`;
+    }
+    const hero = el("section", { class: "hero", "aria-label": "Countdown" },
+      el("strong", { class: "hero-num", text: heroNum }),
+      el("div", {}, el("p", { class: "hero-text", text: heroText }), el("p", { class: "muted small", text: heroSub })));
+
+    // Als Nächstes
+    let next;
+    if (d.next) {
+      const { week, s } = d.next;
+      next = el("section", { class: "card next", "aria-labelledby": "next-title" },
+        el("p", { class: "eyebrow", text: `Als Nächstes · Woche ${week.week}` }),
+        el("h2", { id: "next-title", text: s.title }),
+        el("p", { class: "muted small", text: whenText(s, week) }),
+        el("p", { class: "next-text", text: s.text }),
+        el("div", { class: "row" },
+          el("button", { class: "btn", type: "button", "data-key": "next-done", onclick: () => update(s.id, { done: true, skip: false }) },
+            icon(ICON.check), "Erledigt"),
+          el("button", { class: "btn ghost", type: "button", "data-key": "next-open", onclick: () => openSheet(s.id) }, "Eintragen")));
+    } else {
+      next = el("section", { class: "card next" },
+        el("p", { class: "eyebrow", text: "Als Nächstes" }),
+        el("h2", { text: d.cw > 16 ? "Plan abgeschlossen" : "Alles erledigt" }),
+        el("p", { class: "muted", text: "Keine offenen Pflichteinheiten mehr." }));
+    }
+
+    // Wochenleiste: 16 Seiten zum Wischen, je 7 Tage mit Punkten für erledigte Einheiten
+    const pages = d.weeks.map((w) => {
+      const days = [];
+      for (let i = 0; i < 7; i++) {
+        const iso = Plan.addDays(w.mon, i);
+        const doneHere = w.sessions.filter((s) => {
+          let dd = doneDate(log(s.id));
+          if (!dd) return false;
+          if (dd < w.mon) dd = w.mon; else if (dd > w.sun) dd = w.sun;
+          return dd === iso;
+        });
+        const longOpen = i === 6 && !log(`w${w.week}-r2`).done;
+        const label = `${WD[i]} ${Plan.fmtDate(iso)}: ${doneHere.length ? doneHere.length + " erledigt" : "nichts erledigt"}${longOpen ? ", langer Lauf geplant" : ""}`;
+        days.push(el("div", { class: "day" + (iso === today ? " today" : "") + (iso < today ? " past" : ""), role: "listitem", "aria-label": label },
+          el("span", { class: "day-wd", text: WD[i] }),
+          el("span", { class: "day-num", text: String(Number(iso.slice(8))) }),
+          el("span", { class: "day-dots", "aria-hidden": "true" },
+            doneHere.map((s) => el("i", { class: "dot " + s.kind })),
+            longOpen ? el("i", { class: "dot plan" }) : null)));
+      }
+      return el("div", { class: "strip-page", role: "list", "aria-label": `Woche ${w.week}` }, days);
+    });
+    const scroller = el("div", { class: "strip" }, pages);
+    const label = el("div", { class: "strip-label", "aria-live": "polite" });
+    const prev = el("button", { class: "icon-btn", type: "button", "aria-label": "Vorherige Woche", "data-key": "strip-prev",
+      onclick: () => goWeek(selWeek - 1) }, icon(ICON.left));
+    const nextBtn = el("button", { class: "icon-btn", type: "button", "aria-label": "Nächste Woche", "data-key": "strip-next",
+      onclick: () => goWeek(selWeek + 1) }, icon(ICON.right));
+    const weekBox = el("div", { id: "week-box" });
+
+    function goWeek(n) {
+      n = Math.max(1, Math.min(16, n));
+      scroller.scrollTo({ left: (n - 1) * scroller.clientWidth, behavior: reduceMotion() ? "auto" : "smooth" });
+      if (reduceMotion()) setWeek(n);
+    }
+    function setWeek(n) {
+      selWeek = n;
+      const w = d.weeks[n - 1];
+      prev.disabled = n === 1; nextBtn.disabled = n === 16;
+      label.replaceChildren(
+        el("strong", { text: `Woche ${n}` }),
+        el("span", { class: "muted small", text: ` ${Plan.fmtDate(w.mon)}–${Plan.fmtDate(w.sun)}` }),
+        chips(w, d.cw) || "");
+      weekBox.replaceChildren(el("section", { class: "card week-card", "aria-label": `Einheiten Woche ${n}` },
+        el("div", { class: "week-sum" },
+          el("span", {}, el("strong", { text: `${w.reqDone} von ${w.req}` }), " Pflichteinheiten"),
+          el("span", { class: "muted", text: `${fmtKm(w.runKm)} / ${fmtKm(w.plannedKm)} km` })),
+        el("div", { class: "bar", "aria-hidden": "true" }, el("i", { style: `width:${w.req ? (w.reqDone / w.req) * 100 : 0}%` })),
+        el("div", { class: "srows" }, w.sessions.map(sessionRow)),
+        weekNote(n)));
+    }
+    let t = null;
+    scroller.addEventListener("scroll", () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const n = Math.round(scroller.scrollLeft / scroller.clientWidth) + 1;
+        if (n !== selWeek && n >= 1 && n <= 16) setWeek(n);
+      }, 90);
+    }, { passive: true });
+
+    $("#view").replaceChildren(hero, next,
+      el("section", { class: "card strip-card", "aria-label": "Wochenleiste" },
+        el("div", { class: "strip-head" }, prev, label, nextBtn), scroller,
+        el("p", { class: "strip-hint muted small" }, el("i", { class: "dot run" }), " Lauf ", el("i", { class: "dot gym" }), " Kraft ",
+          el("i", { class: "dot plan" }), " langer Lauf geplant · wischen für andere Wochen")),
+      weekBox);
+    setWeek(selWeek);
+    scroller.scrollLeft = (selWeek - 1) * scroller.clientWidth;
+  }
+
+  // ---------- Plan ----------
+  function renderPlan(d) {
+    const list = d.weeks.map((w) => el("details", { class: "card week" + (w.week === d.cw ? " is-now" : ""), id: "week-" + w.week,
+      open: openWeeks.has(w.week), ontoggle: (e) => { e.target.open ? openWeeks.add(w.week) : openWeeks.delete(w.week); } },
+      el("summary", {},
+        el("span", { class: "wnum", text: String(w.week) }),
+        el("span", { class: "week-main" },
+          el("span", { class: "week-dates", text: `Mo ${Plan.fmtDate(w.mon)} – So ${Plan.fmtDate(w.sun)}` }),
+          el("span", { class: "week-line" }, progressDots(w), el("span", { class: "muted small", text: `${w.reqDone}/${w.req} · ${fmtKm(w.plannedKm)} km` })),
+          chips(w, d.cw)),
+        icon(ICON.chevron, "ico chev")),
+      el("div", { class: "week-body" }, el("div", { class: "srows" }, w.sessions.map(sessionRow)), weekNote(w.week))));
+    $("#view").replaceChildren(el("p", { class: "muted lead", text: "16 Wochen, je 2 Läufe und Kraft A. Kraft B ist optional." }), ...list);
+  }
+
+  // ---------- Fortschritt ----------
   function ring(pct) {
     const r = 42, c = 2 * Math.PI * r;
     const s = svg("svg", { viewBox: "0 0 100 100", class: "ring", "aria-hidden": "true" });
@@ -168,7 +411,7 @@
     s.append(svg("circle", { cx: 50, cy: 50, r, class: "ring-fg",
       "stroke-dasharray": `${(c * pct) / 100} ${c}`, transform: "rotate(-90 50 50)" }));
     return el("div", { class: "ring-wrap", role: "img", "aria-label": `${pct} Prozent der Pflichteinheiten erledigt` },
-      s, el("div", { class: "ring-label" }, el("strong", { text: pct + " %" }), el("span", { text: "erledigt" })));
+      s, el("div", { class: "ring-label" }, el("strong", { text: pct + " %" }), el("span", { text: "Pflicht erledigt" })));
   }
 
   function tile(label, value, sub) {
@@ -178,47 +421,6 @@
       el("span", { class: "tile-sub", text: sub }));
   }
 
-  function renderOverview(d) {
-    const pct = d.reqTotal ? Math.round((d.reqDone / d.reqTotal) * 100) : 0;
-    const weekVal = d.cw === 0 ? "0" : String(Math.min(d.cw, 16));
-    const weekSub = d.cw === 0 ? `von 16 · Start ${Plan.fmtDate(state.start)}` : d.cw > 16 ? "geschafft" : "von 16";
-
-    const head = el("div", { class: "card overview" },
-      ring(pct),
-      el("div", { class: "tiles" },
-        tile("Woche", weekVal, weekSub),
-        tile("Kilometer", fmtKm(d.kmRun), `von ${fmtKm(d.kmPlan)} geplant`),
-        tile("Einheiten", String(d.reqDone), `von ${d.reqTotal}`)));
-
-    let next;
-    if (d.next) {
-      const { week, s } = d.next;
-      next = el("div", { class: "card next" },
-        el("p", { class: "eyebrow", text: `Als Nächstes · Woche ${week.week}` }),
-        el("h2", { text: s.title }),
-        el("p", { class: "muted small", text: s.day === "Sonntag" ? `Sonntag, ${Plan.fmtDate(week.sun)}` : `Diese Woche (${Plan.fmtDate(week.mon)}–${Plan.fmtDate(week.sun)}), Tag frei wählbar` }),
-        el("p", { text: s.text }),
-        el("div", { class: "row" },
-          el("button", { class: "btn", type: "button", onclick: () => update(s.id, { done: true, skip: false }) }, "Erledigt"),
-          el("button", { class: "btn ghost", type: "button", onclick: () => goToWeek(week.week, s.id) }, "Eintragen")));
-    } else {
-      next = el("div", { class: "card next" },
-        el("p", { class: "eyebrow", text: "Als Nächstes" }),
-        el("h2", { text: d.cw > 16 ? "Plan abgeschlossen" : "Alles erledigt" }),
-        el("p", { class: "muted", text: "Keine offenen Pflichteinheiten mehr." }));
-    }
-    $("#overview").replaceChildren(head, next);
-  }
-
-  function goToWeek(w, sessionId) {
-    openWeeks.add(w);
-    if (sessionId) openEntries.add(sessionId);
-    render();
-    const target = document.getElementById(sessionId ? "s-" + sessionId : "week-" + w);
-    if (target) target.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  }
-
-  // ---------- Chart ----------
   function renderChart(d) {
     const max = Math.max(...d.weeks.map((w) => Math.max(w.plannedKm, w.runKm)));
     const cols = d.weeks.map((w) => {
@@ -231,112 +433,58 @@
           el("span", { class: "val" + (ran ? " ran" : ""), style: `bottom:calc(${Math.max(hp, hr)}% + 2px)`, text: fmtKm(ran ? w.runKm : w.plannedKm) })),
         el("span", { class: "wk", text: w.week }));
     });
-    $("#chart").replaceChildren(el("div", { class: "card" },
+    return el("section", { class: "card" },
       el("h2", { text: "Kilometer pro Woche" }),
-      el("div", { class: "chart", role: "img", "aria-label": "Balkendiagramm geplante und gelaufene Kilometer je Woche" }, cols),
+      el("div", { class: "chart", role: "img", "aria-label": `Balkendiagramm: ${fmtKm(d.kmRun)} von ${fmtKm(d.kmPlan)} geplanten Kilometern gelaufen` }, cols),
       el("div", { class: "legend" },
         el("span", {}, el("i", { class: "sw plan" }), "geplant"),
         el("span", {}, el("i", { class: "sw run" }), "gelaufen"),
-        el("span", { class: "muted", text: "Zahl: gelaufen, sonst geplant" }))));
+        el("span", {}, el("i", { class: "sw now" }), "aktuelle Woche")),
+      el("p", { class: "muted small", text: "Zahl über dem Balken: gelaufen, sonst geplant." }));
   }
 
-  // ---------- Wochen ----------
-  function field(label, input) {
-    return el("label", { class: "field" }, el("span", { text: label }), input);
-  }
+  function renderProgress(d) {
+    const pct = d.reqTotal ? Math.round((d.reqDone / d.reqTotal) * 100) : 0;
+    const weekVal = d.cw === 0 ? "0" : String(Math.min(d.cw, 16));
+    const weekSub = d.cw === 0 ? `von 16 · Start ${Plan.fmtDate(state.start)}` : d.cw > 16 ? "geschafft" : "von 16";
+    const race = d.weeks[15].sun;
 
-  function sessionEl(s) {
-    const L = log(s.id);
-    const isRun = s.kind === "run";
-    const pace = isRun && L.done ? Plan.avgPace(L.km || s.km, L.min) : null;
-    const status = L.done ? "erledigt" : L.skip ? "übersprungen" : "";
+    const head = el("section", { class: "card overview" },
+      ring(pct),
+      el("div", { class: "tiles" },
+        tile("Woche", weekVal, weekSub),
+        tile("Kilometer", fmtKm(d.kmRun), `von ${fmtKm(d.kmPlan)} geplant`),
+        tile("Einheiten", String(d.reqDone), `von ${d.reqTotal} Pflicht`)));
 
-    const meta = [s.day, isRun ? `${fmtKm(s.km)} km geplant` : null, status].filter(Boolean).join(" · ");
+    // Weg bis zum Renntag: 16 Abschnitte
+    const road = el("section", { class: "card", "aria-labelledby": "road-title" },
+      el("h2", { id: "road-title", text: "Weg bis zum Renntag" }),
+      el("p", { class: "muted small", text: `${d.fullWeeks} von 16 Wochen komplett` }),
+      el("div", { class: "road", role: "img", "aria-label": `${d.fullWeeks} von 16 Wochen komplett, aktuell Woche ${Math.min(Math.max(d.cw, 0), 16)}` },
+        d.weeks.map((w) => el("span", {
+          class: "seg" + (w.week === d.cw ? " now" : "") + (w.req && w.reqDone === w.req ? " full" : "") + (w.week === 16 ? " race" : ""),
+          style: `--p:${w.req ? (w.reqDone / w.req) * 100 : 0}%` }))),
+      el("div", { class: "road-ends" },
+        el("span", {}, el("strong", { text: "Start" }), " " + Plan.fmtDate(state.start)),
+        el("span", {}, el("strong", { text: "Halbmarathon" }), " " + Plan.fmtDate(race))),
+      el("ul", { class: "milestones" }, d.weeks.filter((w) => w.tag).map((w) =>
+        el("li", { class: w.week < d.cw ? "past" : "" }, el("span", { class: "ms-w", text: `W${w.week}` }), el("span", { text: w.tag })))));
 
-    // Eingaben speichern beim Tippen, ohne die Seite neu zu zeichnen (sonst ginge der Fokus verloren)
-    const onField = (key, parse) => (e) => { patchLog(s.id, { [key]: parse(e.target.value) }); };
-    const onFieldDone = () => { const d = compute(); renderOverview(d); renderChart(d); refreshPace(s); };
+    const extra = el("section", { class: "card stats" },
+      tile("Ø Pace", d.avgPace ? Plan.fmtPace(d.avgPace) : "–", d.avgPace ? "min/km, Läufe mit Zeit" : "Minuten eintragen"),
+      tile("Längster Lauf", d.longest ? fmtKm(d.longest) : "–", "km"),
+      tile("Übersprungen", String(d.skipped), "Einheiten"));
 
-    const feel = el("div", { class: "feel", role: "group", "aria-label": "Gefühl, 1 schwer bis 5 leicht" },
-      [1, 2, 3, 4, 5].map((n) => el("button", {
-        type: "button", class: "feel-btn", "aria-pressed": String(L.feel === n), "data-key": `${s.id}-feel${n}`,
-        onclick: () => update(s.id, { feel: L.feel === n ? null : n }),
-      }, String(n))));
-
-    const entry = el("details", { class: "entry", open: openEntries.has(s.id),
-      ontoggle: (e) => { e.target.open ? openEntries.add(s.id) : openEntries.delete(s.id); } },
-      el("summary", { text: "Eintragen" }),
-      el("div", { class: "entry-grid" },
-        isRun ? field("Kilometer", el("input", { type: "number", inputMode: "decimal", min: 0, step: 0.1, placeholder: fmtKm(s.km),
-          value: L.km ?? "", "data-key": `${s.id}-km`, oninput: onField("km", num), onchange: onFieldDone })) : null,
-        field("Minuten", el("input", { type: "number", inputMode: "decimal", min: 0, step: 1,
-          value: L.min ?? "", "data-key": `${s.id}-min`, oninput: onField("min", num), onchange: onFieldDone })),
-      ),
-      el("div", { class: "field" }, el("span", { text: "Gefühl (1 schwer bis 5 leicht)" }), feel),
-      field("Notiz", el("textarea", { rows: 2, value: L.note ?? "", "data-key": `${s.id}-note`,
-        oninput: onField("note", (v) => v) })),
-      el("button", { class: "btn ghost small", type: "button", "data-key": `${s.id}-skip`,
-        onclick: () => update(s.id, { skip: !L.skip, done: false }) },
-        L.skip ? "Nicht mehr überspringen" : "Überspringen"));
-
-    return el("article", { class: `sess${L.done ? " done" : ""}${L.skip ? " skip" : ""}`, id: "s-" + s.id },
-      el("div", { class: "sess-head" },
-        el("button", { class: "check", type: "button", "aria-pressed": String(!!L.done), "data-key": `${s.id}-check`,
-          "aria-label": `${s.title}: ${L.done ? "als offen markieren" : "als erledigt markieren"}`,
-          onclick: () => update(s.id, { done: !L.done, skip: false }) }, L.done ? "✓" : ""),
-        el("div", { class: "sess-main" },
-          el("h3", {}, s.title, s.optional ? el("span", { class: "chip soft", text: "optional" }) : null),
-          el("p", { class: "meta", text: meta }),
-          el("p", { class: "pace", id: "pace-" + s.id, hidden: !pace, text: pace ? `Ø ${Plan.fmtPace(pace)} min/km` : "" }))),
-      el("p", { class: "sess-text", text: s.text }),
-      s.lines ? el("ul", { class: "lines" }, s.lines.map((t) => el("li", { text: t }))) : null,
-      entry);
-  }
-
-  function refreshPace(s) {
-    const L = log(s.id), node = document.getElementById("pace-" + s.id);
-    if (!node) return;
-    const pace = s.kind === "run" && L.done ? Plan.avgPace(L.km || s.km, L.min) : null;
-    node.hidden = !pace;
-    node.textContent = pace ? `Ø ${Plan.fmtPace(pace)} min/km` : "";
-  }
-
-  function weekEl(w, cw) {
-    const chips = [];
-    if (w.tag) chips.push(el("span", { class: "chip", text: w.tag }));
-    if (w.week === cw) chips.push(el("span", { class: "chip now", text: "Diese Woche" }));
-    const pct = w.req ? (w.reqDone / w.req) * 100 : 0;
-
-    return el("details", { class: "card week" + (w.week === cw ? " is-now" : ""), id: "week-" + w.week, open: openWeeks.has(w.week),
-      ontoggle: (e) => { e.target.open ? openWeeks.add(w.week) : openWeeks.delete(w.week); } },
-      el("summary", {},
-        el("div", { class: "week-head" },
-          el("div", {},
-            el("h2", { text: `Woche ${w.week}` }),
-            el("p", { class: "muted small", text: `Mo ${Plan.fmtDate(w.mon)} – So ${Plan.fmtDate(w.sun)}` }),
-            chips.length ? el("div", { class: "chips" }, chips) : null),
-          el("div", { class: "week-stats" },
-            el("strong", { text: `${fmtKm(w.plannedKm)} km` }),
-            el("span", { class: "muted small", text: `${w.reqDone}/${w.req} erledigt` }))),
-        el("div", { class: "bar", "aria-hidden": "true" }, el("i", { style: `width:${pct}%` }))),
-      el("div", { class: "week-body" },
-        w.sessions.map(sessionEl),
-        field("Notiz zur Woche", el("textarea", { rows: 2, value: state.wn[w.week] ?? "", "data-key": `wn-${w.week}`,
-          oninput: (e) => {
-            const v = e.target.value;
-            if (v) state.wn[w.week] = v; else delete state.wn[w.week];
-            state.wt[w.week] = Date.now();
-            save();
-          } }))));
-  }
-
-  function renderWeeks(d) {
-    $("#weeks").replaceChildren(el("h2", { class: "section-title", text: "Wochenplan" }), ...d.weeks.map((w) => weekEl(w, d.cw)));
+    $("#view").replaceChildren(head, road, renderChart(d), extra);
   }
 
   // ---------- Infos und Einstellungen ----------
-  function infoBox(title, ...kids) {
-    return el("details", { class: "card info" }, el("summary", {}, el("h2", { text: title })), el("div", { class: "info-body" }, kids));
+  function infoBox(title, open, ...kids) {
+    return el("details", { class: "card info", open }, el("summary", {}, el("h2", { text: title }), icon(ICON.chevron, "ico chev")),
+      el("div", { class: "info-body" }, kids));
+  }
+  function field(label, input) {
+    return el("label", { class: "field" }, el("span", { text: label }), input);
   }
 
   function renderInfo() {
@@ -355,16 +503,17 @@
       if (new Date(start + "T00:00:00Z").getUTCDay() !== 1) { msg.textContent = "Das Startdatum muss ein Montag sein."; return; }
       if (!base) { msg.textContent = "Tempo bitte als m:ss eingeben, z. B. 6:45 (zwischen 4:00 und 12:00)."; return; }
       state.start = start; state.base = base; state.ct = Date.now(); save();
-      openWeeks.clear(); firstRender = true;
+      openWeeks.clear(); firstRender = true; selWeek = null;
       render();
-      $("#set-msg-anchor")?.scrollIntoView({ block: "center" });
+      const m = document.querySelector(".settings .msg");
+      if (m) m.textContent = "Gespeichert.";
     } },
       field("Startdatum (Montag)", startIn),
       field("Wohlfühltempo (min/km)", baseIn),
       el("button", { class: "btn", type: "submit" }, "Speichern"),
       msg);
 
-    const reset = el("button", { class: "btn ghost small danger", type: "button", onclick: () => {
+    const reset = el("button", { class: "btn ghost danger", type: "button", onclick: () => {
       if (confirm("Alle Einträge und Notizen löschen? Das lässt sich nicht rückgängig machen.")) {
         // Statt zu löschen: alles mit neuem Zeitstempel leeren, damit der Sync das Zurücksetzen übernimmt
         const now = Date.now();
@@ -372,43 +521,167 @@
         for (const w of Object.keys(state.wn)) state.wt[w] = now;
         state.wn = {};
         state.start = Plan.DEFAULT_START; state.base = Plan.DEFAULT_BASE; state.ct = now;
-        save(); openWeeks.clear(); openEntries.clear(); firstRender = true; render();
+        save(); openWeeks.clear(); firstRender = true; selWeek = null; render();
       }
     } }, "Alle Daten zurücksetzen");
 
     const syncBox = el("div", { class: "sync-box" },
-      el("p", {}, "Status: ", el("span", { class: "sync-status" + (syncErr ? " err" : ""), text: syncMsg })),
+      el("p", { class: "sync-line" }, el("i", { class: "sync-dot" + (syncKey ? "" : " off") }), el("span", { class: "sync-status" + (syncErr ? " err" : ""), text: syncMsg })),
       syncKey
-        ? el("button", { class: "btn ghost small", type: "button", onclick: async (e) => {
+        ? el("button", { class: "btn ghost", type: "button", onclick: async (e) => {
             const url = Sync.link(syncKey);
-            try { await navigator.clipboard.writeText(url); e.target.textContent = "Link kopiert"; }
+            try { await navigator.clipboard.writeText(url); e.currentTarget.textContent = "Link kopiert"; }
             catch { prompt("Persönlichen Link kopieren:", url); }
           } }, "Persönlichen Link kopieren")
         : el("p", { class: "muted small", text: "Öffne die App über den persönlichen Link (mit #k=…), damit die Daten synchronisiert werden." }),
       syncKey ? el("p", { class: "muted small", text: "Diesen Link nur mit dir selbst teilen. Wer ihn hat, kann die Daten sehen und ändern." }) : null);
 
-    $("#info").replaceChildren(
-      el("h2", { class: "section-title", text: "Infos" }),
-      infoBox("Tempo und Regeln",
+    $("#view").replaceChildren(
+      infoBox("Tempo und Regeln", true,
         el("dl", { class: "zones" },
-          el("dt", { text: "Locker" }), el("dd", { text: `${Plan.fmtRange(z.easy)} min/km` }),
-          el("dt", { text: "Renntempo" }), el("dd", { text: `${Plan.fmtRange(z.race)} min/km` }),
-          el("dt", { text: "Flott" }), el("dd", { text: `${Plan.fmtRange(z.fast)} min/km` }),
-          el("dt", { text: "Orientierung HM" }), el("dd", { text: `${Plan.fmtDuration(ta)} bis ${Plan.fmtDuration(tb)} (keine Vorgabe)` })),
+          el("div", {}, el("dt", { text: "Locker" }), el("dd", { text: `${Plan.fmtRange(z.easy)} min/km` })),
+          el("div", {}, el("dt", { text: "Renntempo" }), el("dd", { text: `${Plan.fmtRange(z.race)} min/km` })),
+          el("div", {}, el("dt", { text: "Flott" }), el("dd", { text: `${Plan.fmtRange(z.fast)} min/km` })),
+          el("div", {}, el("dt", { text: "Orientierung HM" }), el("dd", { text: `${Plan.fmtDuration(ta)} bis ${Plan.fmtDuration(tb)} (keine Vorgabe)` }))),
         el("ul", {},
           el("li", { text: "Kein Beintraining am Tag vor dem langen Lauf und vor Blöcken." }),
           el("li", { text: "Schmerz, der beim Laufen stärker wird oder in Ruhe bleibt: Pause und abklären lassen." }),
           el("li", { text: "Verpasste Einheit nicht nachholen." }),
           el("li", { text: "Mehr als 2 Wochen Pause: die Woche davor wiederholen." }))),
-      infoBox("Ernährung kurz",
+      infoBox("Ernährung kurz", false,
         el("ul", {},
           el("li", { text: "Fettabbau nur mit kleinem Defizit (ca. 300 kcal pro Tag), keine Crash-Diät." }),
           el("li", { text: "Eiweiß 1,6 bis 2 g pro kg Körpergewicht." }),
           el("li", { text: "Krafttraining beibehalten." }),
           el("li", { text: "Am Tag des langen Laufs und am Tag davor nicht im Defizit." }),
           el("li", { text: "Ab ca. 90 Min. 30 bis 60 g Kohlenhydrate pro Stunde, vorher im Training ausprobieren." }))),
-      el("span", { id: "set-msg-anchor" }),
-      infoBox("Einstellungen", form, el("h3", { class: "sub", text: "Synchronisation" }), syncBox, reset));
+      infoBox("Einstellungen", false, form, el("h3", { class: "sub", text: "Synchronisation" }), syncBox,
+        el("h3", { class: "sub", text: "Zurücksetzen" }), reset));
+  }
+
+  // ---------- Eintrage-Panel (von unten) ----------
+  function openSheet(id) {
+    sheetId = id;
+    renderSheet();
+    const dlg = $("#sheet");
+    if (!dlg.open) dlg.showModal();
+    const body = dlg.querySelector(".sheet-body");
+    if (body) body.scrollTop = 0;
+  }
+  function closeSheet() {
+    const dlg = $("#sheet");
+    if (dlg.open) dlg.close();
+  }
+  $("#sheet").addEventListener("close", () => {
+    const id = sheetId;
+    sheetId = null;
+    render();
+    document.querySelector(`[data-key="${CSS.escape(id + "-open")}"]`)?.focus({ preventScroll: true });
+  });
+  $("#sheet").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeSheet(); });
+
+  function renderSheet() {
+    const dlg = $("#sheet");
+    const id = sheetId;
+    const { w, s } = findSession(id);
+    const L = log(id);
+    const isRun = s.kind === "run";
+    const oldBody = dlg.querySelector(".sheet-body");
+    const scroll = oldBody ? oldBody.scrollTop : 0;
+
+    const paceOut = el("output", { class: "pace-out", "aria-live": "polite" });
+    const refreshPace = () => {
+      const C = log(id);
+      const p = isRun ? Plan.avgPace(C.km || s.km, C.min) : null;
+      paceOut.textContent = p ? `Ø ${Plan.fmtPace(p)} min/km` : isRun ? "Pace erscheint, sobald Minuten eingetragen sind." : "";
+    };
+    refreshPace();
+
+    const big = (key, label, unit, attrs) => el("label", { class: "big-field" },
+      el("span", { class: "big-label", text: label }),
+      el("span", { class: "big-input" },
+        el("input", { ...attrs, value: L[key] != null ? String(L[key]).replace(".", ",") : "", "data-key": "sh-" + key,
+          oninput: (e) => { patchLog(id, { [key]: num(e.target.value) }); refreshPace(); } }),
+        el("span", { class: "unit", text: unit })));
+
+    const feelLabels = ["schwer", "zäh", "okay", "gut", "leicht"];
+    const feel = el("div", { class: "feel", role: "group", "aria-label": "Gefühl, 1 schwer bis 5 leicht" },
+      [1, 2, 3, 4, 5].map((n) => el("button", {
+        type: "button", class: "feel-btn", "aria-pressed": String(L.feel === n), "data-key": `sh-feel${n}`,
+        "aria-label": `${n} – ${feelLabels[n - 1]}`,
+        onclick: () => { patchLog(id, { feel: log(id).feel === n ? null : n }); renderSheet(); } },
+        el("strong", { text: String(n) }), el("span", { text: feelLabels[n - 1] }))));
+
+    const status = L.done ? el("span", { class: "chip ok" }, icon(ICON.check), "Erledigt")
+      : L.skip ? el("span", { class: "chip soft", text: "Übersprungen" }) : null;
+
+    const actions = L.done
+      ? [el("button", { class: "btn", type: "button", "data-key": "sh-close2", onclick: closeSheet }, "Fertig"),
+         el("button", { class: "btn ghost", type: "button", "data-key": "sh-undo", onclick: () => { update(id, { done: false }); } }, "Wieder öffnen")]
+      : [el("button", { class: "btn", type: "button", "data-key": "sh-done", onclick: () => { closeSheet(); update(id, { done: true, skip: false }); } },
+           icon(ICON.check), "Erledigt"),
+         el("button", { class: "btn ghost", type: "button", "data-key": "sh-skip", onclick: () => { update(id, { skip: !L.skip, done: false }); } },
+           L.skip ? "Nicht mehr überspringen" : "Überspringen")];
+
+    dlg.replaceChildren(
+      el("div", { class: "sheet-head" },
+        el("span", { class: "grab", "aria-hidden": "true" }),
+        el("div", { class: "sheet-titles" },
+          el("p", { class: "eyebrow", text: `Woche ${w.week} · ${whenText(s, w)}` }),
+          el("h2", { id: "sheet-title", text: s.title }),
+          status),
+        el("button", { class: "icon-btn", type: "button", "aria-label": "Schließen", "data-key": "sh-x", onclick: closeSheet }, icon(ICON.close))),
+      el("div", { class: "sheet-body" },
+        el("p", { class: "sheet-text", text: s.text }),
+        s.lines ? el("ul", { class: "lines" }, s.lines.map((t) => el("li", { text: t }))) : null,
+        el("div", { class: "big-grid" + (isRun ? "" : " one") },
+          isRun ? big("km", "Kilometer", "km", { type: "text", inputMode: "decimal", placeholder: fmtKm(s.km), autocomplete: "off" }) : null,
+          big("min", "Dauer", "Min.", { type: "text", inputMode: "numeric", placeholder: "0", autocomplete: "off" })),
+        isRun ? paceOut : null,
+        el("div", { class: "field" }, el("span", { text: "Wie hat es sich angefühlt?" }), feel),
+        el("label", { class: "field" }, el("span", { text: "Notiz" }),
+          el("textarea", { rows: 2, value: L.note ?? "", "data-key": "sh-note", placeholder: "z. B. Wetter, Strecke, Beine",
+            oninput: (e) => patchLog(id, { note: e.target.value }) }))),
+      el("div", { class: "sheet-foot" }, actions));
+    const nb = dlg.querySelector(".sheet-body");
+    if (nb) nb.scrollTop = scroll;
+  }
+
+  // ---------- Feiermoment ----------
+  let celebrateTimer = null;
+  function celebrate(w) {
+    const box = $("#celebrate");
+    const d = compute();
+    const wk = d.weeks[w - 1];
+    const left = 16 - w;
+    const title = w === 16 ? "Halbmarathon-Woche geschafft!" : `Woche ${w} geschafft!`;
+    const sub = w === 16 ? "Alle 16 Wochen durchgezogen. Stark." :
+      `${fmtKm(wk.runKm)} km gelaufen · noch ${left} ${left === 1 ? "Woche" : "Wochen"} bis zum Rennen`;
+    const burst = el("div", { class: "burst", "aria-hidden": "true" },
+      Array.from({ length: 14 }, (_, i) => el("i", { style: `--a:${(i * 360) / 14}deg;--d:${i % 2 ? 70 : 95}px` })));
+    const hide = () => { box.hidden = true; clearTimeout(celebrateTimer); };
+    box.replaceChildren(el("div", { class: "celebrate-card" },
+      burst,
+      el("span", { class: "celebrate-badge", "aria-hidden": "true" }, icon(ICON.check)),
+      el("strong", { class: "celebrate-title", text: title }),
+      el("p", { text: sub }),
+      el("button", { class: "btn ghost", type: "button", onclick: hide }, "Weiter")));
+    box.hidden = false;
+    box.querySelector(".btn").focus({ preventScroll: true });
+    clearTimeout(celebrateTimer);
+    celebrateTimer = setTimeout(hide, 6000);
+  }
+
+  // ---------- Tabs ----------
+  function renderTabbar() {
+    $("#tabbar").replaceChildren(el("div", { class: "tabbar-in" }, TABS.map((t) =>
+      el("button", { type: "button", class: "tab", "aria-current": t.id === tab ? "page" : null, "data-key": "tab-" + t.id,
+        onclick: () => {
+          if (t.id === tab) { window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" }); return; }
+          tab = t.id; sessionStorage.setItem("hm-tab", tab);
+          render(); window.scrollTo(0, 0);
+          $("#view-title").focus({ preventScroll: true });
+        } }, icon(ICON[t.id]), el("span", { text: t.label })))));
   }
 
   // ---------- Alles zeichnen ----------
@@ -416,20 +689,30 @@
     const focusKey = document.activeElement?.dataset?.key;
     const d = compute();
     if (firstRender) { openWeeks.add(Math.min(Math.max(d.cw, 1), 16)); firstRender = false; }
+    if (selWeek == null) selWeek = Math.min(Math.max(d.cw, 1), 16);
 
-    const race = Plan.weekDates(state.start, 16).sun;
-    $("#race-date").textContent = `Halbmarathon am Sonntag, ${Plan.fmtDate(race)}${race.slice(0, 4)}`;
+    $("#today-label").textContent = new Date().toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
+    $("#view-title").textContent = { today: "Heute", plan: "Wochenplan", progress: "Fortschritt", info: "Infos" }[tab];
+    document.title = tab === "today" ? "Halbmarathon-Plan" : `${$("#view-title").textContent} · Halbmarathon-Plan`;
 
-    renderOverview(d);
-    renderChart(d);
-    renderWeeks(d);
-    renderInfo();
+    if (tab === "today") renderToday(d);
+    else if (tab === "plan") renderPlan(d);
+    else if (tab === "progress") renderProgress(d);
+    else renderInfo();
+    renderTabbar();
+    if (sheetId) renderSheet();
     setStatus(syncMsg, syncErr);
 
     if (focusKey) document.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
   render();
+
+  // Wochenleiste bei Größenänderung wieder auf die gewählte Woche setzen
+  addEventListener("resize", () => {
+    const sc = document.querySelector(".strip");
+    if (sc) sc.scrollLeft = (selWeek - 1) * sc.clientWidth;
+  });
 
   // Sync: beim Start, beim Zurückkehren in die App, wenn wieder online, und jede Minute
   if (syncKey) {

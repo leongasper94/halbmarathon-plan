@@ -19,18 +19,16 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <main class="wrap">
+  <div class="app">
     <header class="top">
-      <p class="eyebrow">16 Wochen · Ziel: gesund ankommen</p>
-      <h1>Halbmarathon-Plan</h1>
-      <p class="muted" id="race-date"></p>
-      <p class="muted small sync-status"></p>
+      <p class="eyebrow" id="today-label"></p>
+      <h1 id="view-title" tabindex="-1">Heute</h1>
     </header>
-    <section id="overview"></section>
-    <section id="chart"></section>
-    <section id="weeks"></section>
-    <section id="info"></section>
-  </main>
+    <main id="view"></main>
+  </div>
+  <nav class="tabbar" id="tabbar" aria-label="Bereiche"></nav>
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+  <div id="celebrate" class="celebrate" role="status" aria-live="polite" hidden></div>
   <script src="js/config.js"></script>
   <script src="js/plan.js"></script>
   <script src="js/sync.js"></script>

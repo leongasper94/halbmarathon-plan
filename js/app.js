@@ -135,7 +135,69 @@
     plan: ["M9 6h11", "M9 12h11", "M9 18h11", "M4.5 6h.01", "M4.5 12h.01", "M4.5 18h.01"],
     progress: ["M5 20v-8", "M12 20V5", "M19 20v-5"],
     info: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 11v6", "M12 7.5h.01"],
+    runner: ["M15 3.5a1.6 1.6 0 1 0 0.01 0", "M7 11.5l3-3 4 .8 2.2 3 2.8.7", "M13.5 9.5l-2 5.5 3.5 2.5-1 4", "M11.5 15l-2.5 3.5H5"],
+    flag: ["M5 21V4", "M5 4h11l-2 4 2 4H5"],
+    star: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
+    half: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 3v18"],
+    lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
   };
+  const FACE = ["M8 16.8q4-3.6 8 0", "M8.5 16.2q3.5-2 7 0", "M8.5 15.5h7", "M8.5 14.6q3.5 2.6 7 0", "M7.8 14q4.2 4.8 8.4 0"];
+  const faceIcon = (n) => icon(["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M9 10h.01", "M15 10h.01", FACE[n - 1]], "ico face");
+
+  const NAME = "Yvi";
+  const MOTTOS = [
+    "Jeder Kilometer zählt, auch die langsamen.",
+    "Locker ist das neue Schnell.",
+    "Du musst nicht schnell sein, nur dranbleiben.",
+    "Kleine Schritte, großes Ziel.",
+    "Atmen, lächeln, weiterlaufen.",
+    "Dein Ich vom 28. März klatscht jetzt schon.",
+    "Stark ist, wer anfängt. Und du hast angefangen.",
+    "Ein Lauf, den du machst, schlägt jeden perfekten Plan.",
+    "Heute ein bisschen, im März ganz viel.",
+    "Gute Laune läuft mit.",
+  ];
+
+  // ---------- Kleine Effekte ----------
+  const CONF = ["--accent", "--done", "--warm", "--sun", "--violet"];
+  function burst(x, y, n = 16) {
+    if (reduceMotion()) return;
+    const box = el("div", { class: "pop-burst", "aria-hidden": "true", style: `left:${x}px;top:${y}px` },
+      Array.from({ length: n }, (_, i) => el("i", { style:
+        `--a:${(i * 360) / n + Math.random() * 18}deg;--d:${30 + Math.random() * 30}px;--c:var(${CONF[i % CONF.length]})` })));
+    document.body.append(box);
+    setTimeout(() => box.remove(), 900);
+  }
+  function rain() {
+    if (reduceMotion()) return;
+    const box = el("div", { class: "confetti", "aria-hidden": "true" },
+      Array.from({ length: 70 }, (_, i) => el("i", { style:
+        `left:${Math.random() * 100}%;--dl:${Math.random() * 0.6}s;--dur:${1.8 + Math.random() * 1.4}s;` +
+        `--r:${Math.random() * 720 - 360}deg;--x:${Math.random() * 80 - 40}px;--c:var(${CONF[i % CONF.length]})` })));
+    document.body.append(box);
+    setTimeout(() => box.remove(), 3800);
+  }
+  const buzz = () => { try { navigator.vibrate && navigator.vibrate(12); } catch { /* egal */ } };
+  const centerOf = (e) => { const r = e.currentTarget.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+
+  // Zahlen hochzählen lassen (nur beim Öffnen eines Bereichs)
+  function countUp(root) {
+    if (reduceMotion()) return;
+    for (const n of root.querySelectorAll("[data-count]")) {
+      const target = parseFloat(n.dataset.count);
+      if (!(target > 0)) continue;
+      const dec = n.dataset.count.includes(".");
+      const t0 = performance.now(), dur = 900;
+      const step = (t) => {
+        const p = Math.min(1, (t - t0) / dur), v = target * (1 - Math.pow(1 - p, 3));
+        n.textContent = dec ? fmtKm(v) : String(Math.round(v));
+        if (p < 1) requestAnimationFrame(step);
+      };
+      n.dataset.final = n.textContent;
+      n.textContent = "0";
+      requestAnimationFrame(step);
+    }
+  }
 
   const isoOf = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   const todayIso = () => isoOf(new Date());
@@ -216,14 +278,27 @@
   }
 
   // Klick-Aktionen: speichern, neu zeichnen, ggf. feiern
-  function update(id, patch) {
+  let justChecked = null;
+  function update(id, patch, origin) {
     const w = weekOf(id);
     const before = weekComplete(w);
     if (patch.done === true) patch.d = todayIso();
     else if (patch.done === false) patch.d = null;
     patchLog(id, patch);
+    if (patch.done === true) justChecked = id;
     render();
-    if (!before && weekComplete(w)) celebrate(w);
+    justChecked = null;
+    if (patch.done === true) { buzz(); if (origin) burst(origin.x, origin.y); }
+    if (!before && weekComplete(w)) setTimeout(() => celebrate(w), patch.done && origin ? 350 : 0);
+  }
+
+  function motto(d) {
+    if (d.cw === 0) return "Bald geht’s los. Die Schuhe warten schon.";
+    if (d.cw > 16) return "Du hast es geschafft. Halbmarathon-Finisherin!";
+    const w = d.weeks[d.cw - 1];
+    if (w.req && w.reqDone === w.req) return "Diese Woche ist im Kasten. Genieß die Pause!";
+    const day = Math.floor(Date.parse(todayIso()) / 86400000);
+    return MOTTOS[day % MOTTOS.length];
   }
 
   // ---------- Bausteine ----------
@@ -239,10 +314,10 @@
     } else if (L.skip) bits.push("übersprungen");
     else if (isRun) bits.push(`${fmtKm(s.km)} km geplant`);
 
-    return el("div", { class: `srow${L.done ? " done" : ""}${L.skip ? " skip" : ""}`, id: "s-" + s.id },
+    return el("div", { class: `srow${L.done ? " done" : ""}${L.skip ? " skip" : ""}${justChecked === s.id ? " pop" : ""}`, id: "s-" + s.id },
       el("button", { class: "check", type: "button", "aria-pressed": String(!!L.done), "data-key": `${s.id}-check`,
         "aria-label": `${s.title}: ${L.done ? "als offen markieren" : "als erledigt markieren"}`,
-        onclick: () => update(s.id, { done: !L.done, skip: false }) }, icon(ICON.check)),
+        onclick: (e) => update(s.id, { done: !L.done, skip: false }, centerOf(e)) }, icon(ICON.check)),
       el("button", { class: "srow-main", type: "button", "data-key": `${s.id}-open`, onclick: () => openSheet(s.id) },
         el("span", { class: "srow-text" },
           el("span", { class: "kind " + s.kind, text: isRun ? "Lauf" : "Kraft" }, s.optional ? " · optional" : null),
@@ -294,9 +369,20 @@
     } else {
       heroNum = String(d.fullWeeks); heroText = "von 16 Wochen komplett"; heroSub = `Halbmarathon war am ${Plan.fmtDate(race)}${race.slice(0, 4)}`;
     }
+    const pct = d.reqTotal ? Math.round((d.reqDone / d.reqTotal) * 100) : 0;
     const hero = el("section", { class: "hero", "aria-label": "Countdown" },
-      el("strong", { class: "hero-num", text: heroNum }),
-      el("div", {}, el("p", { class: "hero-text", text: heroText }), el("p", { class: "muted small", text: heroSub })));
+      el("p", { class: "motto", text: motto(d) }),
+      el("div", { class: "hero-card" },
+        el("span", { class: "blob b1", "aria-hidden": "true" }), el("span", { class: "blob b2", "aria-hidden": "true" }),
+        el("div", { class: "hero-top" },
+          el("strong", { class: "hero-num", "data-count": heroNum, text: heroNum }),
+          el("div", {}, el("p", { class: "hero-text", text: heroText }), el("p", { class: "hero-sub", text: heroSub }))),
+        el("div", { class: "trail", role: "img", "aria-label": `${pct} Prozent des Plans geschafft` },
+          el("div", { class: "trail-line" }, el("i", { class: "trail-fill", style: `--p:${pct}%` })),
+          el("span", { class: "runner", style: `--p:${pct}%` }, icon(ICON.runner)),
+          el("span", { class: "goal" }, icon(ICON.flag))),
+        el("div", { class: "trail-ends" },
+          el("span", { text: "Start" }), el("strong", { text: `${pct} % geschafft` }), el("span", { text: "Ziel" }))));
 
     // Als Nächstes
     let next;
@@ -308,7 +394,7 @@
         el("p", { class: "muted small", text: whenText(s, week) }),
         el("p", { class: "next-text", text: s.text }),
         el("div", { class: "row" },
-          el("button", { class: "btn", type: "button", "data-key": "next-done", onclick: () => update(s.id, { done: true, skip: false }) },
+          el("button", { class: "btn", type: "button", "data-key": "next-done", onclick: (e) => update(s.id, { done: true, skip: false }, centerOf(e)) },
             icon(ICON.check), "Erledigt"),
           el("button", { class: "btn ghost", type: "button", "data-key": "next-open", onclick: () => openSheet(s.id) }, "Eintragen")));
     } else {
@@ -408,17 +494,38 @@
     const r = 42, c = 2 * Math.PI * r;
     const s = svg("svg", { viewBox: "0 0 100 100", class: "ring", "aria-hidden": "true" });
     s.append(svg("circle", { cx: 50, cy: 50, r, class: "ring-bg" }));
-    s.append(svg("circle", { cx: 50, cy: 50, r, class: "ring-fg",
-      "stroke-dasharray": `${(c * pct) / 100} ${c}`, transform: "rotate(-90 50 50)" }));
+    s.append(svg("circle", { cx: 50, cy: 50, r, class: "ring-fg", "stroke-dasharray": `${c} ${c}`,
+      style: `--c:${c};--off:${c * (1 - pct / 100)}`, transform: "rotate(-90 50 50)" }));
     return el("div", { class: "ring-wrap", role: "img", "aria-label": `${pct} Prozent der Pflichteinheiten erledigt` },
-      s, el("div", { class: "ring-label" }, el("strong", { text: pct + " %" }), el("span", { text: "Pflicht erledigt" })));
+      s, el("div", { class: "ring-label" }, el("strong", {}, el("span", { "data-count": String(pct), text: String(pct) }), " %"),
+        el("span", { text: "Pflicht erledigt" })));
   }
 
-  function tile(label, value, sub) {
+  function tile(label, value, sub, count) {
     return el("div", { class: "tile" },
       el("span", { class: "tile-label", text: label }),
-      el("strong", { class: "tile-value", text: value }),
+      el("strong", { class: "tile-value", text: value, "data-count": count }),
       el("span", { class: "tile-sub", text: sub }));
+  }
+
+  function badges(d) {
+    const list = [
+      { t: "Erste Einheit", ok: d.reqDone >= 1, ic: ICON.check },
+      { t: "Woche komplett", ok: d.fullWeeks >= 1, ic: ICON.star },
+      { t: "50 km gesamt", ok: d.kmRun >= 50, txt: "50" },
+      { t: "15 km am Stück", ok: d.longest >= 15, txt: "15" },
+      { t: "100 km gesamt", ok: d.kmRun >= 100, txt: "100" },
+      { t: "Halbzeit", ok: d.reqTotal > 0 && d.reqDone >= d.reqTotal / 2, ic: ICON.half },
+      { t: "Finisherin", ok: !!log("w16-r2").done, ic: ICON.flag },
+    ];
+    const got = list.filter((b) => b.ok).length;
+    return el("section", { class: "card", "aria-labelledby": "badge-title" },
+      el("div", { class: "card-head" }, el("h2", { id: "badge-title", text: "Abzeichen" }),
+        el("span", { class: "muted small", text: `${got} von ${list.length}` })),
+      el("ul", { class: "badges" }, list.map((b, i) => el("li", { class: "badge" + (b.ok ? " ok" : ""), style: `--i:${i}`,
+        "aria-label": `${b.t}: ${b.ok ? "freigeschaltet" : "noch offen"}` },
+        el("span", { class: "medal", "aria-hidden": "true" }, b.ok ? (b.txt ? el("b", { text: b.txt }) : icon(b.ic)) : icon(ICON.lock)),
+        el("span", { class: "badge-t", text: b.t })))));
   }
 
   function renderChart(d) {
@@ -426,7 +533,7 @@
     const cols = d.weeks.map((w) => {
       const hp = (w.plannedKm / max) * 100, hr = (Math.min(w.runKm, max) / max) * 100;
       const ran = w.runKm > 0;
-      return el("div", { class: "col" + (w.week === d.cw ? " current" : ""), title: `Woche ${w.week}: ${fmtKm(w.runKm)} von ${fmtKm(w.plannedKm)} km` },
+      return el("div", { class: "col" + (w.week === d.cw ? " current" : ""), style: `--i:${w.week}`, title: `Woche ${w.week}: ${fmtKm(w.runKm)} von ${fmtKm(w.plannedKm)} km` },
         el("div", { class: "track" },
           el("div", { class: "bar-plan", style: `height:${hp}%` }),
           el("div", { class: "bar-run", style: `height:${hr}%` }),
@@ -452,9 +559,9 @@
     const head = el("section", { class: "card overview" },
       ring(pct),
       el("div", { class: "tiles" },
-        tile("Woche", weekVal, weekSub),
-        tile("Kilometer", fmtKm(d.kmRun), `von ${fmtKm(d.kmPlan)} geplant`),
-        tile("Einheiten", String(d.reqDone), `von ${d.reqTotal} Pflicht`)));
+        tile("Woche", weekVal, weekSub, weekVal),
+        tile("Kilometer", fmtKm(d.kmRun), `von ${fmtKm(d.kmPlan)} geplant`, String(Math.round(d.kmRun * 10) / 10)),
+        tile("Einheiten", String(d.reqDone), `von ${d.reqTotal} Pflicht`, String(d.reqDone))));
 
     // Weg bis zum Renntag: 16 Abschnitte
     const road = el("section", { class: "card", "aria-labelledby": "road-title" },
@@ -475,7 +582,7 @@
       tile("Längster Lauf", d.longest ? fmtKm(d.longest) : "–", "km"),
       tile("Übersprungen", String(d.skipped), "Einheiten"));
 
-    $("#view").replaceChildren(head, road, renderChart(d), extra);
+    $("#view").replaceChildren(head, badges(d), road, renderChart(d), extra);
   }
 
   // ---------- Infos und Einstellungen ----------
@@ -607,10 +714,10 @@
     const feelLabels = ["schwer", "zäh", "okay", "gut", "leicht"];
     const feel = el("div", { class: "feel", role: "group", "aria-label": "Gefühl, 1 schwer bis 5 leicht" },
       [1, 2, 3, 4, 5].map((n) => el("button", {
-        type: "button", class: "feel-btn", "aria-pressed": String(L.feel === n), "data-key": `sh-feel${n}`,
+        type: "button", class: `feel-btn f${n}`, "aria-pressed": String(L.feel === n), "data-key": `sh-feel${n}`,
         "aria-label": `${n} – ${feelLabels[n - 1]}`,
         onclick: () => { patchLog(id, { feel: log(id).feel === n ? null : n }); renderSheet(); } },
-        el("strong", { text: String(n) }), el("span", { text: feelLabels[n - 1] }))));
+        faceIcon(n), el("span", { text: feelLabels[n - 1] }))));
 
     const status = L.done ? el("span", { class: "chip ok" }, icon(ICON.check), "Erledigt")
       : L.skip ? el("span", { class: "chip soft", text: "Übersprungen" }) : null;
@@ -618,7 +725,8 @@
     const actions = L.done
       ? [el("button", { class: "btn", type: "button", "data-key": "sh-close2", onclick: closeSheet }, "Fertig"),
          el("button", { class: "btn ghost", type: "button", "data-key": "sh-undo", onclick: () => { update(id, { done: false }); } }, "Wieder öffnen")]
-      : [el("button", { class: "btn", type: "button", "data-key": "sh-done", onclick: () => { closeSheet(); update(id, { done: true, skip: false }); } },
+      : [el("button", { class: "btn", type: "button", "data-key": "sh-done", onclick: (e) => {
+           const o = centerOf(e); closeSheet(); update(id, { done: true, skip: false }, o); } },
            icon(ICON.check), "Erledigt"),
          el("button", { class: "btn ghost", type: "button", "data-key": "sh-skip", onclick: () => { update(id, { skip: !L.skip, done: false }); } },
            L.skip ? "Nicht mehr überspringen" : "Überspringen")];
@@ -667,22 +775,32 @@
       el("p", { text: sub }),
       el("button", { class: "btn ghost", type: "button", onclick: hide }, "Weiter")));
     box.hidden = false;
+    rain();
     box.querySelector(".btn").focus({ preventScroll: true });
     clearTimeout(celebrateTimer);
     celebrateTimer = setTimeout(hide, 6000);
   }
 
   // ---------- Tabs ----------
+  // Wird einmal gebaut; danach wandert nur die Markierung (damit sie gleiten kann)
   function renderTabbar() {
-    $("#tabbar").replaceChildren(el("div", { class: "tabbar-in" }, TABS.map((t) =>
-      el("button", { type: "button", class: "tab", "aria-current": t.id === tab ? "page" : null, "data-key": "tab-" + t.id,
-        onclick: () => {
-          if (t.id === tab) { window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" }); return; }
-          tab = t.id; sessionStorage.setItem("hm-tab", tab);
-          render(); window.scrollTo(0, 0);
-          $("#view-title").focus({ preventScroll: true });
-        } }, icon(ICON[t.id]), el("span", { text: t.label })))));
+    const bar = $("#tabbar");
+    if (!bar.firstChild) {
+      bar.append(el("div", { class: "tabbar-in" }, el("span", { class: "tab-ind", "aria-hidden": "true" }), TABS.map((t) =>
+        el("button", { type: "button", class: "tab", "data-tab": t.id, "data-key": "tab-" + t.id,
+          onclick: () => {
+            if (t.id === tab) { window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" }); return; }
+            tab = t.id; sessionStorage.setItem("hm-tab", tab); animNext = true;
+            render(); window.scrollTo(0, 0);
+            $("#view-title").focus({ preventScroll: true });
+          } }, icon(ICON[t.id]), el("span", { text: t.label })))));
+    }
+    bar.querySelector(".tab-ind").style.transform = `translateX(${TABS.findIndex((t) => t.id === tab) * 100}%)`;
+    for (const b of bar.querySelectorAll(".tab")) {
+      if (b.dataset.tab === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    }
   }
+  let animNext = true, animToken = null;
 
   // ---------- Alles zeichnen ----------
   function render() {
@@ -692,13 +810,29 @@
     if (selWeek == null) selWeek = Math.min(Math.max(d.cw, 1), 16);
 
     $("#today-label").textContent = new Date().toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
-    $("#view-title").textContent = { today: "Heute", plan: "Wochenplan", progress: "Fortschritt", info: "Infos" }[tab];
+    const hour = new Date().getHours();
+    const greet = `${hour < 11 ? "Guten Morgen" : hour < 18 ? "Hallo" : "Guten Abend"}, ${NAME}!`;
+    $("#view-title").textContent = { today: greet, plan: "Wochenplan", progress: "Fortschritt", info: "Infos" }[tab];
     document.title = tab === "today" ? "Halbmarathon-Plan" : `${$("#view-title").textContent} · Halbmarathon-Plan`;
 
     if (tab === "today") renderToday(d);
     else if (tab === "plan") renderPlan(d);
     else if (tab === "progress") renderProgress(d);
     else renderInfo();
+    const view = $("#view");
+    view.classList.toggle("anim", animNext && !reduceMotion());
+    if (animNext) {
+      [...view.children].forEach((c, i) => c.style.setProperty("--i", i));
+      countUp(view);
+      animNext = false;
+      // Sicherheitsnetz: falls der Browser Animationen anhält, nach kurzer Zeit alles sichtbar machen
+      const token = (animToken = {});
+      setTimeout(() => {
+        if (animToken !== token) return;
+        view.classList.remove("anim");
+        for (const n of view.querySelectorAll("[data-final]")) n.textContent = n.dataset.final;
+      }, 1700);
+    }
     renderTabbar();
     if (sheetId) renderSheet();
     setStatus(syncMsg, syncErr);

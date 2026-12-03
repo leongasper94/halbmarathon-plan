@@ -1,7 +1,7 @@
 // Service Worker: macht die App offline nutzbar.
 // Eigene Dateien: erst Netz (immer aktuell), bei Offline aus dem Cache.
 // Schriften: aus dem Cache, sonst Netz. Supabase (POST) wird nicht angefasst.
-const CACHE = "hm-plan-v4";
+const CACHE = "hm-plan-v6";
 const SHELL = ["./", "index.html", "css/style.css", "js/config.js", "js/plan.js", "js/sync.js", "js/app.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 

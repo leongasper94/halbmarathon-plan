@@ -1,12 +1,12 @@
 // Service Worker: macht die App offline nutzbar.
 // Eigene Dateien: erst Netz (immer aktuell), bei Offline aus dem Cache.
 // Schriften: aus dem Cache, sonst Netz. Supabase (POST) wird nicht angefasst.
-const CACHE = "hm-plan-v3";
+const CACHE = "hm-plan-v4";
 const SHELL = ["./", "index.html", "css/style.css", "js/config.js", "js/plan.js", "js/sync.js", "js/app.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -22,9 +22,9 @@ self.addEventListener("fetch", (e) => {
 
   if (url.origin === location.origin) {
     e.respondWith(
-      fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy));
+      // no-cache: beim Server nachfragen (ETag), damit Updates sofort ankommen
+      fetch(req.url, { cache: "no-cache", credentials: "same-origin" }).then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
         return res;
       }).catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match("index.html")))
     );
